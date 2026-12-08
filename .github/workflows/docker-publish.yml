@@ -17,6 +17,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      security-events: write
 
     steps:
       - name: Checkout repository
@@ -52,3 +53,35 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64,linux/arm64
+
+      # --- Security: scan the published image and surface findings ---
+      # The CRITICAL gate blocks publishing of a regressed image; findings for
+      # every severity land in the repository's Security tab as a SARIF report.
+      # Known-unfixable entries are documented in src/.trivyignore.
+      - name: Scan image with Trivy (gate on CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          format: table
+          exit-code: '1'
+          severity: CRITICAL
+          ignorefile: src/.trivyignore
+
+      - name: Scan image with Trivy (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: '0'
+          severity: CRITICAL,HIGH,MEDIUM,LOW
+          ignorefile: src/.trivyignore
+
+      - name: Upload Trivy SARIF to Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: localtoast-image

@@ -2,7 +2,7 @@
 
 ![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
 ![Python](https://img.shields.io/badge/python-3.13-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![Hugo](https://img.shields.io/badge/Hugo-0.152.2-FF4088?style=for-the-badge&logo=hugo&logoColor=white)
+![Hugo](https://img.shields.io/badge/Hugo-0.171.2-FF4088?style=for-the-badge&logo=hugo&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)
 ![Legacy Support](https://img.shields.io/badge/Legacy_Support-iOS_9_%7C_ES5-success?style=for-the-badge)
 

@@ -1,0 +1,26 @@
+# Vulnerabilities that cannot be remediated in this image.
+#
+# Every entry below is a copy of setuptools that is NOT on the application's
+# import path. Nothing in LocalToast imports setuptools; these copies belong to
+# the package manager tooling that ships with the base image:
+#
+#   /usr/local/lib/python3.13/site-packages/pip/_vendor/setuptools
+#       Vendored inside pip itself (pip publishes a CycloneDX SBOM of its
+#       vendored libraries, which is what scanners pick up). The version is
+#       chosen by upstream pip, not by this project.
+#
+#   /usr/lib/python3/dist-packages/setuptools
+#       Shipped by Debian's python3-pkg-resources, which is a hard dependency
+#       of supervisor (the process manager that runs nginx, uvicorn and hugo).
+#       The copy is not importable from the app interpreter, and removing the
+#       package breaks supervisord.
+#
+# All other findings reported by `trivy image` on this image have no upstream
+# fix available yet (FixedVersion is empty), so they are not listed here.
+
+# setuptools < 78.1.1 (HIGH)
+CVE-2025-47273
+# setuptools < 83.0.0 (MEDIUM)
+CVE-2026-59890
+# setuptools < 84.1.0 (LOW)
+GHSA-xmj3-9gf7-h52w
