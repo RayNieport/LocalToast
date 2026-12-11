@@ -9,7 +9,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build:
@@ -22,6 +21,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # GHCR image references must be all-lowercase; github.repository preserves
+      # the repo's display casing (e.g. RayNieport/LocalToast), so normalize once
+      # here and reuse the output everywhere the image name is referenced.
+      - name: Normalize image name (GHCR requires lowercase)
+        id: vars
+        run: echo "image_name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -40,7 +46,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ steps.vars.outputs.image_name }}
           tags: |
             type=raw,value=latest
             type=sha,format=long
@@ -61,7 +67,7 @@ jobs:
       - name: Scan image with Trivy (gate on CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          image-ref: ${{ env.REGISTRY }}/${{ steps.vars.outputs.image_name }}:latest
           format: table
           exit-code: '1'
           severity: CRITICAL
@@ -71,7 +77,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         continue-on-error: true
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          image-ref: ${{ env.REGISTRY }}/${{ steps.vars.outputs.image_name }}:latest
           format: sarif
           output: trivy-results.sarif
           exit-code: '0'
