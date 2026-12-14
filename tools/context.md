@@ -16,7 +16,14 @@ LocalToast is a containerized, self-hosted recipe manager designed for extreme p
 ├── recipes/                    # Mounted volume for user-owned markdown recipes
 └── src/
     ├── Dockerfile
-    ├── main.py                 # FastAPI backend logic (routing, scraping, file IO)
+    ├── main.py                 # FastAPI app entrypoint (lifespan + router wiring)
+    ├── config.py               # Paths, constants, security limits (env-overridable)
+    ├── models.py               # Pydantic payloads + shared RecipeDraft contract
+    ├── routes.py               # FastAPI endpoints (APIRouter)
+    ├── scraper.py              # recipe-scrapers ingestion
+    ├── images.py               # Image download/processing (Pillow); future OCR prep
+    ├── storage.py              # Filesystem 'database', taxonomy cache, Hugo rebuild
+    ├── utils.py                # Slug generation + URL safety checks
     ├── nginx.conf              # Reverse proxy and aggressive static caching rules
     ├── supervisord.conf        # Process manager config
     ├── templates/              # Jinja2 templates for backend forms (editor, bulk)
