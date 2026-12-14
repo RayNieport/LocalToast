@@ -13,10 +13,10 @@ def generate_slug(title):
 
 
 # Hostnames that must never be treated as safe, even before resolution.
-_BLOCKED_HOSTNAMES = {'localhost', '127.0.0.1', '::1', '0.0.0.0'}
+BLOCKED_HOSTNAMES = {'localhost', '127.0.0.1', '::1', '0.0.0.0'}
 
 
-def _is_blocked_ip(ip):
+def is_blocked_ip(ip):
     """True for anything that is not a globally routable unicast address:
     loopback, private, CGNAT (100.64.0.0/10), link-local (incl. cloud
     metadata 169.254.169.254), multicast, reserved, or unspecified.
@@ -40,7 +40,7 @@ def is_safe_url(url):
         if not hostname:
             return False
         # block loopback/local literals
-        if hostname in _BLOCKED_HOSTNAMES:
+        if hostname in BLOCKED_HOSTNAMES:
             return False
         # Resolve to every address (IPv4 and IPv6) and reject if ANY is blocked
         try:
@@ -52,6 +52,6 @@ def is_safe_url(url):
             ]
         if not addresses:
             return False
-        return not any(_is_blocked_ip(addr) for addr in addresses)
+        return not any(is_blocked_ip(addr) for addr in addresses)
     except Exception:
         return False

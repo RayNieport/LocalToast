@@ -20,10 +20,11 @@ LocalToast is a containerized, self-hosted recipe manager designed for extreme p
     ├── config.py               # Paths, constants, security limits (env-overridable)
     ├── models.py               # Pydantic payloads + shared RecipeDraft contract
     ├── routes.py               # FastAPI endpoints (APIRouter)
-    ├── scraper.py              # recipe-scrapers ingestion
+    ├── scraper.py              # recipe-scrapers ingestion (fetch pinned via netguard)
     ├── images.py               # Image download/processing (Pillow); future OCR prep
     ├── storage.py              # Filesystem 'database', taxonomy cache, Hugo rebuild
     ├── utils.py                # Slug generation + URL safety checks
+    ├── netguard.py             # SSRF guard: IP pinning, connect-time blocking, safe_get
     ├── nginx.conf              # Reverse proxy and aggressive static caching rules
     ├── supervisord.conf        # Process manager config
     ├── templates/              # Jinja2 templates for backend forms (editor, bulk)

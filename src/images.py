@@ -5,12 +5,14 @@ itself should live in its own module.
 """
 import os
 import subprocess
+import tempfile
 from io import BytesIO
+from urllib.parse import urljoin
 
-import requests
 from PIL import Image, ImageOps
 
 from config import FAKE_BROWSER_HEADERS, IMAGE_MAX_PIXELS
+from netguard import resolve_public, safe_get
 
 # Prevent decompression bombs
 Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
@@ -22,31 +24,63 @@ COVER_SIZES = [
 ]
 
 
+def _curl_get(url, headers, max_redirects=5):
+    """Downloads via system curl with --resolve pinning.
+
+    Redirects are followed manually (no -L) so every hop goes through
+    resolve_public again; `curl -L` would bypass the SSRF guard.
+    Returns the response body bytes, or None on failure.
+    """
+    current = url
+    for _ in range(max_redirects + 1):
+        host, port, ip = resolve_public(current)
+        with tempfile.NamedTemporaryFile(prefix="lt-curl-") as tmp:
+            cmd = [
+                "curl", "-sS", "-A", headers.get("User-Agent", ""),
+                "--max-time", "15",
+                "--resolve", f"{host}:{port}:{ip}",
+                "-o", tmp.name,
+                "-w", "%{http_code} %{redirect_url}",
+                current,
+            ]
+            result = subprocess.run(cmd, capture_output=True)
+            if result.returncode != 0:
+                return None
+            status, _, redirect_url = result.stdout.decode("ascii", "replace").rpartition(" ")
+            if status.startswith("3") and redirect_url:
+                current = urljoin(current, redirect_url)
+                continue
+            with open(tmp.name, "rb") as f:
+                return f.read()
+    return None
+
+
 def download_image_with_fallback(image_url, source_url=None):
-    """Attempts download via Requests, falls back to subprocess Curl."""
+    """Attempts download via requests (netguard.safe_get), falls back to curl.
+
+    Both paths validate and pin per redirect hop; see netguard for the
+    SSRF guard details.
+    """
     if not image_url or not image_url.strip():
         return None
 
-    # Method 1: Python Requests
+    headers = dict(FAKE_BROWSER_HEADERS)
+    if source_url:
+        headers["Referer"] = source_url
+
+    # Method 1: Python Requests via safe_get (validated, pinned, redirect-checked)
     try:
-        session = requests.Session()
-        session.headers.update(FAKE_BROWSER_HEADERS)
-        if source_url:
-            session.headers.update({'Referer': source_url})
-        response = session.get(image_url, timeout=10)
+        response = safe_get(image_url, timeout=10, headers=headers)
         if response.status_code == 200:
             return Image.open(BytesIO(response.content)).convert('RGB')
     except Exception:
         pass
 
-    # Method 2: System Curl (often handles TLS/Headers better)
+    # Method 2: System Curl (often handles TLS/Headers better), pinned via --resolve
     try:
-        cmd = ["curl", "-L", "-A", FAKE_BROWSER_HEADERS["User-Agent"], "--max-time", "15", image_url]
-        if source_url:
-            cmd.extend(["-e", source_url])
-        result = subprocess.run(cmd, capture_output=True)
-        if result.returncode == 0 and len(result.stdout) > 0:
-            return Image.open(BytesIO(result.stdout)).convert('RGB')
+        data = _curl_get(image_url, headers)
+        if data:
+            return Image.open(BytesIO(data)).convert('RGB')
     except Exception as e:
         print(f"Curl failed: {e}")
 
