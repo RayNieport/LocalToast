@@ -8,6 +8,7 @@ import glob
 import os
 import re
 import shutil
+import threading
 import time
 from collections import Counter
 from datetime import datetime
@@ -27,6 +28,9 @@ from utils import generate_slug
 TAXONOMY_CACHE = {"tags": Counter()}
 # Staged bulk-import batches keyed by batch_id.
 PENDING_BATCHES = {}
+# Guards TAXONOMY_CACHE: it is mutated from the event loop (async /save) and
+# from threadpool workers (sync /bulk-commit, /delete routes).
+_CACHE_LOCK = threading.Lock()
 
 
 def trigger_hugo_rebuild():
@@ -40,7 +44,6 @@ def trigger_hugo_rebuild():
 
 def rebuild_taxonomy_cache():
     """Scans all recipe markdown files to rebuild the tag cloud."""
-    global TAXONOMY_CACHE
     print("Rebuilding Tag Cache...", flush=True)
     tag_counter = Counter()
 
@@ -61,23 +64,25 @@ def rebuild_taxonomy_cache():
         except Exception:
             pass
 
-    TAXONOMY_CACHE["tags"] = tag_counter
+    with _CACHE_LOCK:
+        TAXONOMY_CACHE["tags"] = tag_counter
 
 
 def update_taxonomy_counters(old_tags=None, new_tags=None):
-    """Incrementally updates the in-memory tag cache."""
-    global TAXONOMY_CACHE
-    if old_tags:
-        TAXONOMY_CACHE["tags"].subtract(old_tags)
-    if new_tags:
-        TAXONOMY_CACHE["tags"].update(new_tags)
-    # Remove zero/negative counts
-    TAXONOMY_CACHE["tags"] = +TAXONOMY_CACHE["tags"]
+    """Incrementally updates the in-memory tag cache (thread-safe)."""
+    with _CACHE_LOCK:
+        if old_tags:
+            TAXONOMY_CACHE["tags"].subtract(old_tags)
+        if new_tags:
+            TAXONOMY_CACHE["tags"].update(new_tags)
+        # Remove zero/negative counts
+        TAXONOMY_CACHE["tags"] = +TAXONOMY_CACHE["tags"]
 
 
 def get_cached_tags():
     """Returns tags sorted by popularity."""
-    tag_items = [[k, v] for k, v in TAXONOMY_CACHE["tags"].items()]
+    with _CACHE_LOCK:
+        tag_items = [[k, v] for k, v in TAXONOMY_CACHE["tags"].items()]
     return sorted(tag_items, key=lambda x: (-x[1], x[0]))
 
 
@@ -153,6 +158,10 @@ def process_and_save_recipe(draft, original_slug=None):
 
         # Save Markdown
         tags_list = draft.tags
+        if isinstance(tags_list, str):
+            # Defensive: tolerate legacy callers passing a comma-separated string
+            # so the frontmatter always gets a YAML list (Hugo taxonomies).
+            tags_list = [t.strip().lower() for t in tags_list.split(',') if t.strip()]
 
         frontmatter = {
             "title": title,

@@ -14,6 +14,7 @@ LocalToast is a containerized, self-hosted recipe manager designed for extreme p
 .
 ├── docker-compose.yml
 ├── recipes/                    # Mounted volume for user-owned markdown recipes
+├── tests/                      # Offline smoke tests (netguard/utils SSRF guard)
 └── src/
     ├── Dockerfile
     ├── main.py                 # FastAPI app entrypoint (lifespan + router wiring)

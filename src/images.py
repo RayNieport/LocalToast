@@ -31,12 +31,22 @@ def _curl_get(url, headers, max_redirects=5):
     resolve_public again; `curl -L` would bypass the SSRF guard.
     Returns the response body bytes, or None on failure.
     """
+    # Forward every header except User-Agent (curl has a dedicated flag for
+    # that one). Values containing CR/LF are skipped so a crafted header
+    # value cannot smuggle extra arguments or headers into curl.
+    extra_headers = []
+    for name, value in headers.items():
+        if name.lower() == "user-agent" or "\r" in value or "\n" in value:
+            continue
+        extra_headers.extend(["-H", f"{name}: {value}"])
+
     current = url
     for _ in range(max_redirects + 1):
         host, port, ip = resolve_public(current)
         with tempfile.NamedTemporaryFile(prefix="lt-curl-") as tmp:
             cmd = [
                 "curl", "-sS", "-A", headers.get("User-Agent", ""),
+                *extra_headers,
                 "--max-time", "15",
                 "--resolve", f"{host}:{port}:{ip}",
                 "-o", tmp.name,

@@ -43,6 +43,19 @@ While iOS 9 supports Flexbox, it has partial implementation quirks.
 If you are working on the ingestion logic and need to pull the latest scrapers without rebuilding the image:
 1.  Set `UPDATE_SCRAPERS=true` in `docker-compose.yml`.
 2.  Restart the container.
+
+### Tests
+The SSRF guard (`src/netguard.py`) has offline smoke tests that need nothing beyond
+`requests` and `pytest`:
+
+```bash
+python -m venv .venv && .venv/bin/pip install requests pytest
+.venv/bin/python -m pytest tests/ -q
+```
+
+They use IP literals and the pinned-IP synthesis path, so they pass with no network
+access and are safe to run anywhere.
+
 ## 🔐 Dependency & Image Patching
 
 The image is rebuilt on a weekly schedule (`docker-publish.yml`), which is what keeps it

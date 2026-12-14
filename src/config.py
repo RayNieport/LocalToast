@@ -17,6 +17,13 @@ MODEL_DIR = os.environ.get("MODEL_DIR", "/app/models")
 # Internal URL to check if Nginx has served the new build (Must match Nginx port)
 HUGO_INTERNAL_URL = os.environ.get("HUGO_INTERNAL_URL", "http://127.0.0.1:8080")
 
+# Host uvicorn binds to (hardcoded as --host in supervisord.conf). netguard
+# always allowlists this host so the server can bind its own socket even when
+# HUGO_INTERNAL_URL points somewhere else. If you change the bind host in
+# supervisord.conf, set this env var to match — a mismatch fails loudly at
+# startup with BlockedAddressError.
+INGESTER_BIND_HOST = os.environ.get("INGESTER_BIND_HOST", "127.0.0.1")
+
 # Browser headers to avoid 403 Forbidden on some recipe sites
 FAKE_BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",

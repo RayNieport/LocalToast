@@ -13,9 +13,10 @@ Two layers of defense:
      DNS-rebinding TOCTOU window between validation and connect.
    - ``safe_get`` re-validates and re-pins every redirect hop.
 
-Hostnames on a small internal allowlist (default: the Hugo poll target from
-``config.HUGO_INTERNAL_URL``) are exempt from the blocked-address check so
-the ingester can still reach its own Nginx.
+Hostnames on a small internal allowlist (the Hugo poll target from
+``config.HUGO_INTERNAL_URL`` and the ingester's bind host from
+``config.INGESTER_BIND_HOST``) are exempt from the blocked-address check so
+the ingester can still reach its own Nginx and uvicorn can bind its socket.
 
 Known limitations: pins cover a single resolved address per host (if that
 address is dead the fetch fails instead of trying a sibling); the wrapper is
@@ -30,7 +31,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
-from config import HUGO_INTERNAL_URL
+from config import HUGO_INTERNAL_URL, INGESTER_BIND_HOST
 from utils import BLOCKED_HOSTNAMES, is_blocked_ip
 
 
@@ -60,6 +61,10 @@ def allow_internal_host(host):
 
 
 allow_internal_host(urlparse(HUGO_INTERNAL_URL).hostname)
+# uvicorn binds the host named here at startup (supervisord.conf --host must
+# match); without this the wrapper would block the server's own bind whenever
+# HUGO_INTERNAL_URL is pointed at a different host.
+allow_internal_host(INGESTER_BIND_HOST)
 
 
 def _pins():
@@ -164,11 +169,17 @@ def resolve_public(url):
     host = parsed.hostname
     if not host or host.lower() in BLOCKED_HOSTNAMES:
         raise BlockedURLError(f"Blocked host: {url}")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        raise BlockedURLError(f"Invalid port in URL: {url}")
     try:
         ip = ipaddress.ip_address(host)  # IP literal
     except ValueError:
-        infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM, 0, 0)  # wrapper-enforced
+        try:
+            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM, 0, 0)  # wrapper-enforced
+        except socket.gaierror as exc:
+            raise BlockedURLError(f"Could not resolve {host}") from exc
         if not infos:
             raise BlockedURLError(f"No addresses for {host}")
         ip = ipaddress.ip_address(infos[0][4][0])
@@ -181,21 +192,28 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5):
     """GETs a URL with validation, IP pinning, and per-hop redirect checks.
 
     Every hop is re-validated and re-pinned; a redirect to a non-public
-    target raises BlockedURLError instead of being followed.
+    target raises BlockedURLError instead of being followed. One session is
+    reused across all hops so cookies set mid-chain are still sent (like a
+    browser); pooled connections are only ever reused for hosts already
+    validated within this call, so pinning stays intact.
     """
     hdrs = dict(headers or {})
     if referer:
         hdrs["Referer"] = referer
     current = url
-    for _ in range(max_redirects + 1):
-        host, _port, ip = resolve_public(current)
-        with pinned_host(host, ip):
-            response = requests.get(current, timeout=timeout, headers=hdrs, allow_redirects=False)
-        if response.status_code in (301, 302, 303, 307, 308):
-            location = response.headers.get("Location")
-            if not location:
-                return response
-            current = urljoin(current, location)
-            continue
-        return response
-    raise BlockedURLError(f"Too many redirects: {url}")
+    session = requests.Session()
+    try:
+        for _ in range(max_redirects + 1):
+            host, _port, ip = resolve_public(current)
+            with pinned_host(host, ip):
+                response = session.get(current, timeout=timeout, headers=hdrs, allow_redirects=False)
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location")
+                if not location:
+                    return response
+                current = urljoin(current, location)
+                continue
+            return response
+        raise BlockedURLError(f"Too many redirects: {url}")
+    finally:
+        session.close()
