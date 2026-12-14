@@ -7,6 +7,7 @@ import uuid
 
 import requests
 from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -84,6 +85,23 @@ def stage_recipe(request: Request, url: str = Form(None)):
     return templates.TemplateResponse(request=request, name="editor.html", context=context)
 
 
+def _wait_for_hugo(result_slug):
+    """Blocks until Nginx has served the rebuilt recipe page (up to ~10s).
+
+    Sync by design: always invoked via run_in_threadpool from /save so the
+    polling never blocks the event loop.
+    """
+    check_url = f"{HUGO_INTERNAL_URL}/recipes/{result_slug}/"
+    for _ in range(20):  # Wait up to 10 seconds
+        try:
+            if requests.get(check_url, timeout=0.5).status_code == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
 @router.post("/save")
 async def save_recipe(
     request: Request,
@@ -116,15 +134,17 @@ async def save_recipe(
     # Read the old frontmatter BEFORE saving: the save overwrites index.md (same
     # slug) or deletes the old folder (renamed slug), after which the old tags
     # would be unrecoverable and stale entries would linger in the cache.
-    old_data = load_existing_recipe(original_slug) if original_slug else None
+    # Disk-bound work runs in the threadpool so the event loop stays responsive;
+    # cache mutations stay on the loop to keep Counter updates atomic.
+    old_data = await run_in_threadpool(load_existing_recipe, original_slug) if original_slug else None
 
     # Save
-    success, result_slug, saved_meta = process_and_save_recipe(draft, original_slug)
+    success, result_slug, saved_meta = await run_in_threadpool(process_and_save_recipe, draft, original_slug)
 
     if success:
         # Cleanup old folder if renamed
         if original_slug and result_slug != original_slug:
-            shutil.rmtree(os.path.join(CONTENT_DIR, original_slug), ignore_errors=True)
+            await run_in_threadpool(shutil.rmtree, os.path.join(CONTENT_DIR, original_slug), ignore_errors=True)
 
         # Update Cache & Trigger Rebuild
         update_taxonomy_counters(
@@ -133,15 +153,8 @@ async def save_recipe(
         )
         trigger_hugo_rebuild()
 
-        # Wait for Nginx/Hugo availability
-        check_url = f"{HUGO_INTERNAL_URL}/recipes/{result_slug}/"
-        for _ in range(20):  # Wait up to 10 seconds
-            try:
-                if requests.get(check_url, timeout=0.5).status_code == 200:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.5)
+        # Wait for Nginx/Hugo availability (blocking polls run off the loop)
+        await run_in_threadpool(_wait_for_hugo, result_slug)
 
         return JSONResponse(content={"success": True, "redirect_url": f"/recipes/{result_slug}/"})
     else:
