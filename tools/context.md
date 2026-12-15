@@ -24,8 +24,8 @@ LocalToast is a containerized, self-hosted recipe manager designed for extreme p
     ├── scraper.py              # recipe-scrapers ingestion (fetch pinned via netguard)
     ├── images.py               # Image download/processing (Pillow); future OCR prep
     ├── storage.py              # Filesystem 'database', taxonomy cache, Hugo rebuild
-    ├── utils.py                # Slug generation + URL safety checks
-    ├── netguard.py             # SSRF guard: IP pinning, connect-time blocking, safe_get
+    ├── utils.py                # Slug generation + IP classification
+    ├── netguard.py             # SSRF guard: URL validation (is_safe_url), IP pinning, connect-time blocking, safe_get
     ├── nginx.conf              # Reverse proxy and aggressive static caching rules
     ├── supervisord.conf        # Process manager config
     ├── templates/              # Jinja2 templates for backend forms (editor, bulk)
@@ -34,8 +34,9 @@ LocalToast is a containerized, self-hosted recipe manager designed for extreme p
         ├── content/
         │   └── recipes/        # Symlinked/mounted recipe markdown files
         ├── layouts/
-        │   └── _default/       # Hugo HTML templates (list, single, baseof, etc.)
-        └── static/             # CSS, JS, and global assets
+        │   ├── _default/       # Hugo HTML templates (list, single, baseof, etc.)
+        │   └── partials/       # Shared snippets (recipe card, pagination)
+        └── static/             # CSS, JS (shared ES5 helpers), and global assets
 
 ```
 

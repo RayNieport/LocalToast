@@ -1,0 +1,32 @@
+{{/* One recipe card in a grid. Expects the recipe page as context. */}}
+<article class="recipe-card">
+    <a href="{{ .RelPermalink }}">
+        {{/* Image Logic: Prefer WebP, Fallback to JPG. Prefer Small, Fallback to Master. */}}
+        {{ $jpg := or (.Resources.GetMatch "cover_small.jpg") (.Resources.GetMatch "cover.jpg") }}
+        {{ $webp := or (.Resources.GetMatch "cover_small.webp") (.Resources.GetMatch "cover.webp") }}
+
+        <div class="aspect-ratio-box">
+            {{ if $jpg }}
+            <picture>
+                {{ if $webp }}
+                <source srcset="{{ $webp.RelPermalink }}" type="image/webp">
+                {{ end }}
+                <img 
+                    src="{{ $jpg.RelPermalink }}" 
+                    alt="{{ .Title }}" 
+                    class="aspect-ratio-img"
+                    width="800" height="600"
+                    loading="lazy">
+            </picture>
+            {{ end }}
+        </div>
+
+        <h2>{{ .Title }}</h2>
+
+        <div class="card-meta">
+            {{ range .Params.tags }}
+            <span class="meta-tag">#{{ . }}</span>
+            {{ end }}
+        </div>
+    </a>
+</article>

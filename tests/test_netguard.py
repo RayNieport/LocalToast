@@ -23,8 +23,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import netguard  # noqa: E402  (must come after the sys.path shim)
-from netguard import BlockedAddressError, BlockedURLError, pinned_host, resolve_public  # noqa: E402
-from utils import is_blocked_ip, is_safe_url, is_valid_slug  # noqa: E402
+from netguard import BlockedAddressError, BlockedURLError, is_safe_url, pinned_host, resolve_public  # noqa: E402
+from utils import is_blocked_ip, is_valid_slug  # noqa: E402
 
 
 # --- is_safe_url (UX-level check at route boundaries) ---

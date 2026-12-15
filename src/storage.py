@@ -152,7 +152,7 @@ def process_and_save_recipe(draft, original_slug=None):
 
         # Fallback to default if no image found/uploaded
         img_filename_jpg = "cover.jpg" if original_img else (draft.existing_image or "")
-        if not img_filename_jpg and not original_img:
+        if not img_filename_jpg:
             try:
                 original_img = Image.open(DEFAULT_IMAGE_PATH).convert('RGB')
                 img_filename_jpg = "cover.jpg"

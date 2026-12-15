@@ -1,8 +1,5 @@
-"""Small shared helpers: slug generation and URL safety validation."""
-import ipaddress
+"""Small shared helpers: slug generation and IP classification."""
 import re
-import socket
-from urllib.parse import urlparse
 
 
 def generate_slug(title):
@@ -36,32 +33,3 @@ def is_blocked_ip(ip):
     addresses report is_global=True, so is_multicast is checked separately.
     """
     return (not ip.is_global) or ip.is_multicast
-
-
-def is_safe_url(url):
-    """Validates that a URL belongs to a public, non-local domain."""
-    if not url or not url.strip():
-        return False
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ['http', 'https']:
-            return False
-        hostname = parsed.hostname
-        if not hostname:
-            return False
-        # block loopback/local literals
-        if hostname in BLOCKED_HOSTNAMES:
-            return False
-        # Resolve to every address (IPv4 and IPv6) and reject if ANY is blocked
-        try:
-            addresses = [ipaddress.ip_address(hostname)]  # IP literal
-        except ValueError:
-            addresses = [
-                ipaddress.ip_address(info[4][0])
-                for info in socket.getaddrinfo(hostname, None)
-            ]
-        if not addresses:
-            return False
-        return not any(is_blocked_ip(addr) for addr in addresses)
-    except Exception:
-        return False

@@ -81,111 +81,38 @@
         </div>
     </div>
 
+    <script src="/js/util.js"></script>
+    <script src="/js/autocomplete.js"></script>
     <script>
         // Inject tag data from Jinja so we don't need a separate API call.
-        var ALL_TAGS_DATA = {{ known_tags | tojson | safe }};
-        var ALL_TAGS = ALL_TAGS_DATA.map(function(item) { return item[0].toLowerCase(); }).sort();
-        
-        /* * Autocomplete Logic
-         * Handles the dropdown suggestions and the "New vs Existing" badge state.
-         */
-        function setupRowAutocomplete(input, list, badge, sourceData) {
-            function updateBadge(value) {
-                var checkVal = value;
-                if (checkVal.trim() === "") { checkVal = input.getAttribute('data-default'); }
-                if (!checkVal || !checkVal.trim()) { badge.classList.add('is-hidden'); return; }
-                
-                var terms = checkVal.split(',').map(function(t) { return t.trim().toLowerCase(); }).filter(function(t) { return t; });
-                if (terms.length === 0) { badge.classList.add('is-hidden'); return; }
-                
-                var exists = terms.every(function(term) { return sourceData.indexOf(term) !== -1; });
-                badge.classList.remove('is-hidden');
-                
-                if (exists) { badge.className = 'status-badge status-match'; badge.innerText = '✓'; } 
-                else { badge.className = 'status-badge status-new'; badge.innerText = '+'; }
-            }
+        var ALL_TAGS = {{ known_tags | tojson | safe }};
 
-            function renderList(filterText) {
-                var matches = [];
-                if (!filterText) { matches = sourceData.slice(0, 50); }
-                else {
-                    var term = filterText.toLowerCase();
-                    matches = sourceData.filter(function(item) { return item.indexOf(term) > -1; });
-                }
-                list.innerHTML = '';
-                if (matches.length > 0) {
-                    matches.forEach(function(match) {
-                        var li = document.createElement('li');
-                        li.className = 'suggestion-item';
-                        li.innerText = match;
-                        li.addEventListener('mousedown', function(e) { e.preventDefault(); });
-                        li.addEventListener('click', function() {
-                            var terms = input.value.split(',');
-                            terms.pop(); terms.push(match);
-                            input.value = terms.join(', ') + ', ';
-                            list.classList.remove('visible');
-                            updateBadge(input.value);
-                        });
-                        list.appendChild(li);
-                    });
-                    list.classList.add('visible');
-                } else { list.classList.remove('visible'); }
-            }
-
-            input.addEventListener('input', function() {
-                updateBadge(this.value); 
-                var val = this.value;
-                var filterTerm = val.split(',').pop();
-                renderList(filterTerm.trim());
-            });
-            
-            input.addEventListener('focus', function() {
-                var val = this.value;
-                var filterTerm = val.split(',').pop();
-                renderList(filterTerm.trim());
-            });
-            
-            input.addEventListener('blur', function() {
-                if (this.value.trim() === "") {
-                    var def = this.getAttribute('data-default');
-                    if (def) { this.value = def; updateBadge(def); }
-                }
-                // Delay hiding the list so clicks register
-                setTimeout(function() { list.classList.remove('visible'); }, 200);
-            });
-            
-            // Initial check
-            updateBadge(input.value);
-        }
-
-        // Initialize all autocomplete inputs
+        // Initialize autocomplete on every tag input (shared implementation).
         var inputs = document.querySelectorAll('.taxonomy-input');
         for (var i = 0; i < inputs.length; i++) {
             var input = inputs[i];
-            var listId = input.id.replace('tag-', 'list-tag-');
-            var badgeId = input.id.replace('tag-', 'badge-tag-');
-            var list = document.getElementById(listId);
-            var badge = document.getElementById(badgeId);
-            setupRowAutocomplete(input, list, badge, ALL_TAGS);
+            setupTagAutocomplete(
+                input,
+                document.getElementById(input.id.replace('tag-', 'list-tag-')),
+                document.getElementById(input.id.replace('tag-', 'badge-tag-')),
+                ALL_TAGS,
+                { labels: ['✓', '+'] }
+            );
         }
 
         /*
          * Cancel Batch
-         * Sends a "fire and forget" signal to clean up memory, then immediately
-         * navigates away so the user doesn't have to wait.
+         * Sends a "fire and forget" signal to clean up the staged batch, then
+         * immediately navigates away so the user doesn't have to wait.
          */
         function cancelBatch() {
             var batchId = document.getElementById('batchId').value;
-            
-            var xhr = new XMLHttpRequest();
-            xhr.open("POST", "/bulk-cancel", true);
-            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-            xhr.send("batch_id=" + encodeURIComponent(batchId));
+            xhrRequest('POST', '/bulk-cancel', 'batch_id=' + encodeURIComponent(batchId), 'application/x-www-form-urlencoded', function() {});
 
             if (window.history.length > 1) {
                 window.history.back();
             } else {
-                window.location.href = "/add";
+                window.location.href = '/add';
             }
         }
 
@@ -196,7 +123,7 @@
         function confirmAll() {
             var btn = document.querySelector('.btn-confirm');
             var batchId = document.getElementById('batchId').value;
-            
+
             btn.innerHTML = 'Downloading Images...';
             btn.disabled = true;
 
@@ -208,46 +135,23 @@
                 var id = card.getAttribute('data-id');
                 // Only include cards that have input fields (non-duplicates)
                 if (id !== null && card.querySelector('input[name="tags"]')) {
-                    var tagVal = card.querySelector('input[name="tags"]').value;
                     items.push({
                         id: parseInt(id),
-                        tags: tagVal
+                        tags: card.querySelector('input[name="tags"]').value
                     });
                 }
             }
 
-            var xhr = new XMLHttpRequest();
-            xhr.open("POST", "/bulk-commit", true);
-            xhr.setRequestHeader("Content-Type", "application/json");
-            
-            xhr.onreadystatechange = function () {
-                if (xhr.readyState === 4) {
-                    if (xhr.status === 200) {
-                        try {
-                            var data = JSON.parse(xhr.responseText);
-                            if (data.success) {
-                                // Force a cache bust on redirect
-                                window.location.href = "/?t=" + new Date().getTime();
-                            } else {
-                                throw new Error(data.message);
-                            }
-                        } catch (e) {
-                            alert("Error saving: " + e.message);
-                            btn.innerHTML = 'Retry';
-                            btn.disabled = false;
-                        }
-                    } else {
-                        alert("Network Error: " + xhr.status);
-                        btn.innerHTML = 'Retry';
-                        btn.disabled = false;
-                    }
+            xhrRequest('POST', '/bulk-commit', JSON.stringify({ batch_id: batchId, items: items }), 'application/json', function(err, data) {
+                if (!err && data && data.success) {
+                    // Force a cache bust on redirect
+                    window.location.href = '/?t=' + new Date().getTime();
+                } else {
+                    alert('Error saving: ' + (err ? err.message : ((data && data.message) || 'Unknown error')));
+                    btn.innerHTML = 'Retry';
+                    btn.disabled = false;
                 }
-            };
-            
-            xhr.send(JSON.stringify({
-                batch_id: batchId,
-                items: items
-            }));
+            });
         }
     </script>
 </body>

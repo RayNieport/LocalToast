@@ -2,7 +2,7 @@
 
 Two layers of defense:
 
-1. ``utils.is_safe_url`` — fast, UX-level rejection used at route boundaries.
+1. ``is_safe_url`` — fast, UX-level rejection used at route boundaries.
 2. This module — enforcement where it actually matters:
    - A process-wide ``socket.getaddrinfo`` wrapper that raises
      ``BlockedAddressError`` when any resolved address is not globally
@@ -21,10 +21,10 @@ the ingester can still reach its own Nginx and uvicorn can bind its socket.
 Known limitations: pins cover a single resolved address per host (if that
 address is dead the fetch fails instead of trying a sibling); the wrapper is
 process-wide, so any future code that legitimately needs internal addresses
-must be added to the allowlist via ``allow_internal_host``. Note that
-``resolve_public`` validates only the address it pins, while
-``utils.is_safe_url`` is stricter and rejects a host if *any* resolved
-address is non-public.
+must be added to the allowlist via ``allow_internal_host``. ``is_safe_url``
+is the boolean front end of ``resolve_public``; the getaddrinfo wrapper
+rejects a host if *any* resolved address is non-public, so both are equally
+strict about DNS answers.
 """
 import ipaddress
 import socket
@@ -198,7 +198,20 @@ def resolve_public(url):
     return host, port, str(ip)
 
 
-def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5, deadline=None):
+def is_safe_url(url):
+    """True if ``url`` is http(s) and resolves only to public addresses.
+
+    Boolean front end of ``resolve_public`` for route boundaries; the
+    connect-time wrapper remains the actual enforcement.
+    """
+    try:
+        resolve_public(url)
+        return True
+    except Exception:
+        return False
+
+
+def safe_get(url, timeout=10, headers=None, max_redirects=5, deadline=None):
     """GETs a URL with validation, IP pinning, and per-hop redirect checks.
 
     Every hop is re-validated and re-pinned; a redirect to a non-public
@@ -207,8 +220,7 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5, deadl
     browser); pooled connections are only ever reused for hosts already
     validated within this call, so pinning stays intact. The ``Referer``
     header is refreshed to the redirecting document on each hop, matching
-    browser behavior; a caller-supplied referer applies only to the first
-    request.
+    browser behavior.
 
     ``deadline`` is an optional ``time.monotonic()`` timestamp bounding the
     whole redirect chain. When set, each hop's timeout is shrunk to the
@@ -217,8 +229,6 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5, deadl
     (default) keeps the plain per-hop-timeout behavior.
     """
     hdrs = dict(headers or {})
-    if referer:
-        hdrs["Referer"] = referer
     current = url
     session = requests.Session()
     try:

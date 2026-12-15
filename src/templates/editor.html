@@ -116,28 +116,9 @@
         </div>
     </div>
 
+    <script src="/js/util.js"></script>
+    <script src="/js/autocomplete.js"></script>
     <script>
-        // Simple helper to handle AJAX requests since iOS 9 doesn't support 'fetch'.
-        function xhrRequest(method, url, formData, callback) {
-            var xhr = new XMLHttpRequest();
-            xhr.open(method, url, true);
-            xhr.onreadystatechange = function() {
-                if (xhr.readyState === 4) {
-                    if (xhr.status === 200) {
-                        try {
-                            var data = JSON.parse(xhr.responseText);
-                            callback(null, data);
-                        } catch (e) {
-                            callback(e, null);
-                        }
-                    } else {
-                        callback(new Error("Status " + xhr.status), null);
-                    }
-                }
-            };
-            xhr.send(formData);
-        }
-
         /*
          * Main Save Handler
          * Performs basic validation on the client first to save a network round-trip.
@@ -147,7 +128,7 @@
             var ingredients = document.getElementById('ingredientsInput').value;
             var instructions = document.getElementById('instructionsInput').value;
             var errorBanner = document.getElementById('error-banner');
-            
+
             if (!title || !title.trim() || !ingredients || !ingredients.trim() || !instructions || !instructions.trim()) {
                 errorBanner.innerText = "⚠️ Missing Information: Please fill in Title, Ingredients, and Instructions.";
                 errorBanner.style.display = 'block';
@@ -159,7 +140,7 @@
             var form = document.getElementById('mainForm');
             var formData = new FormData(form);
 
-            xhrRequest("POST", "/save", formData, function(err, response) {
+            xhrRequest("POST", "/save", formData, null, function(err, response) {
                 if (!err && response && response.success) {
                     window.location.href = response.redirect_url;
                 } else {
@@ -202,7 +183,7 @@
                 formData.append('title', title);
                 if (originalSlug) formData.append('original_slug', originalSlug);
 
-                xhrRequest("POST", "/check-title", formData, function(err, data) {
+                xhrRequest("POST", "/check-title", formData, null, function(err, data) {
                     if (!err && data) {
                         if (data.exists) {
                             badge.classList.remove('is-hidden');
@@ -241,7 +222,7 @@
             formData.append('url', url);
             if(sourceInput.value) formData.append('source_url', sourceInput.value);
 
-            xhrRequest("POST", "/test-image", formData, function(err, data) {
+            xhrRequest("POST", "/test-image", formData, null, function(err, data) {
                 if (!err && data && data.success) {
                     statusDiv.innerHTML = '✓ Image is downloadable';
                     statusDiv.className = 'input-status-msg status-ok';
@@ -267,127 +248,22 @@
             // Disable the button to prevent multiple clicks
             if (btn) {
                 btn.disabled = true;
-                btn.innerText = "Deleting..."; 
+                btn.innerText = "Deleting...";
             }
-            
+
             document.getElementById('deleteForm').submit();
         }
 
-        /* * Autocomplete
-         * Handles suggestions for the Tags field.
+        /*
+         * Tag autocomplete (shared implementation in /js/autocomplete.js).
          */
-        (function() {
-            var ALL_TAGS = {{ known_tags | tojson | safe }};
-
-            function setupAutocomplete(inputId, listId, badgeId, sourceData) {
-                var input = document.getElementById(inputId);
-                var list = document.getElementById(listId);
-                var badge = document.getElementById(badgeId);
-
-                if (!input || !list || !badge) return;
-                
-                var lowerSource = sourceData.map(function(item) { 
-                    return item[0].toLowerCase(); 
-                });
-
-                function updateBadge(value) {
-                    var checkVal = (value.trim() === "") ? input.getAttribute('data-default') : value;
-                    if (!checkVal || !checkVal.trim()) { 
-                        badge.classList.add('is-hidden'); 
-                        return; 
-                    }
-
-                    var terms = checkVal.split(',').map(function(t) { return t.trim().toLowerCase(); }).filter(function(t) { return t; });
-                    if (terms.length === 0) { badge.classList.add('is-hidden'); return; }
-                    
-                    var exists = terms.every(function(term) { return lowerSource.indexOf(term) !== -1; });
-
-                    badge.classList.remove('is-hidden');
-                    if (exists) {
-                        badge.className = 'status-badge status-match';
-                        badge.innerText = '✓ Existing';
-                    } else {
-                        badge.className = 'status-badge status-new';
-                        badge.innerText = '+ New';
-                    }
-                }
-
-                updateBadge(input.value);
-
-                function renderList(filterText) {
-                    var matches = [];
-                    
-                    if (!filterText) {
-                        // Default to top 50 popular tags
-                        matches = sourceData.slice(0, 50); 
-                    } else {
-                        var term = filterText.toLowerCase();
-                        matches = sourceData.filter(function(item) {
-                            return item[0].toLowerCase().indexOf(term) > -1;
-                        });
-                    }
-
-                    list.innerHTML = '';
-                    if (matches.length > 0) {
-                        matches.forEach(function(item) {
-                            var name = item[0];
-                            var count = item[1];
-
-                            var li = document.createElement('li');
-                            li.className = 'suggestion-item';
-                            li.innerHTML = '<span>' + name + '</span>' + 
-                                           '<span class="suggestion-count">' + count + '</span>';
-                            
-                            if(filterText && name.toLowerCase() === filterText.toLowerCase()) {
-                                li.style.fontWeight = 'bold';
-                                li.style.color = '#fff';
-                            }
-
-                            li.addEventListener('mousedown', function(e) { e.preventDefault(); });
-
-                            li.addEventListener('click', function() {
-                                var terms = input.value.split(',');
-                                terms.pop(); 
-                                terms.push(name); 
-                                input.value = terms.join(', ') + ', '; 
-                                list.classList.remove('visible');
-                                updateBadge(input.value);
-                                input.focus();
-                            });
-                            list.appendChild(li);
-                        });
-                        list.classList.add('visible');
-                    } else {
-                        list.classList.remove('visible');
-                    }
-                }
-
-                input.addEventListener('input', function() {
-                    updateBadge(this.value);
-                    var val = this.value;
-                    var parts = val.split(',');
-                    var filterTerm = parts[parts.length - 1];
-                    renderList(filterTerm.trim());
-                });
-
-                input.addEventListener('focus', function() {
-                    var val = this.value;
-                    var parts = val.split(',');
-                    var filterTerm = parts[parts.length - 1];
-                    renderList(filterTerm.trim());
-                });
-
-                input.addEventListener('blur', function() {
-                    if (this.value.trim() === "") {
-                        var def = this.getAttribute('data-default');
-                        if (def) { this.value = def; updateBadge(def); }
-                    }
-                    setTimeout(function() { list.classList.remove('visible'); }, 200);
-                });
-            }
-
-            setupAutocomplete('tagInput', 'tagList', 'tagBadge', ALL_TAGS);
-        })();
+        setupTagAutocomplete(
+            document.getElementById('tagInput'),
+            document.getElementById('tagList'),
+            document.getElementById('tagBadge'),
+            {{ known_tags | tojson | safe }},
+            { showCounts: true, labels: ['✓ Existing', '+ New'] }
+        );
     </script>
 </body>
 </html>

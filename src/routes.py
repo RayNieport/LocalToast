@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from config import CONTENT_DIR, HUGO_INTERNAL_URL, TEMPLATES_DIR
 from images import download_image_with_fallback
 from models import BulkCommitPayload, RecipeDraft
+from netguard import is_safe_url
 from scraper import scrape_recipe_data
 from storage import (
     cleanup_expired_batches,
@@ -26,7 +27,7 @@ from storage import (
     trigger_hugo_rebuild,
     update_taxonomy_counters,
 )
-from utils import generate_slug, is_safe_url, is_valid_slug
+from utils import generate_slug, is_valid_slug
 
 router = APIRouter()
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
@@ -85,21 +86,29 @@ def stage_recipe(request: Request, url: str = Form(None)):
     return templates.TemplateResponse(request=request, name="editor.html", context=context)
 
 
-def _wait_for_hugo(result_slug):
-    """Blocks until Nginx has served the rebuilt recipe page (up to ~10s).
+def _wait_for_hugo(check_urls, expect_status=200):
+    """Blocks until every URL in ``check_urls`` serves ``expect_status``.
 
-    Sync by design: always invoked via run_in_threadpool from /save so the
-    polling never blocks the event loop.
+    Shared budget of ~10s (20 polls x 0.5s) so client redirects land on
+    freshly rebuilt pages: /save and /bulk-commit wait for new recipe pages
+    to appear (200); /delete waits for the removed page to disappear (404).
+    Sync by design: /save invokes it via run_in_threadpool so the polling
+    never blocks the event loop (the other routes are sync and already run
+    off the loop).
     """
-    check_url = f"{HUGO_INTERNAL_URL}/recipes/{result_slug}/"
-    for _ in range(20):  # Wait up to 10 seconds
-        try:
-            if requests.get(check_url, timeout=0.5).status_code == 200:
-                return True
-        except Exception:
-            pass
+    pending = list(check_urls)
+    for _ in range(20):
+        remaining = []
+        for url in pending:
+            try:
+                if requests.get(url, timeout=0.5).status_code != expect_status:
+                    remaining.append(url)
+            except requests.RequestException:
+                remaining.append(url)
+        if not remaining:
+            return
+        pending = remaining
         time.sleep(0.5)
-    return False
 
 
 @router.post("/save")
@@ -160,7 +169,7 @@ async def save_recipe(
         trigger_hugo_rebuild()
 
         # Wait for Nginx/Hugo availability (blocking polls run off the loop)
-        await run_in_threadpool(_wait_for_hugo, result_slug)
+        await run_in_threadpool(_wait_for_hugo, [f"{HUGO_INTERNAL_URL}/recipes/{result_slug}/"])
 
         return JSONResponse(content={"success": True, "redirect_url": f"/recipes/{result_slug}/"})
     else:
@@ -212,6 +221,7 @@ def bulk_commit(payload: BulkCommitPayload):
         return JSONResponse(status_code=404, content={"success": False, "message": "Batch expired."})
 
     updates_map = {item.id: item.tags for item in payload.items}
+    saved_slugs = []
 
     for item in batch["items"]:
         if not item.get("success") or item.get("is_duplicate"):
@@ -222,13 +232,21 @@ def bulk_commit(payload: BulkCommitPayload):
             # Apply user tag edits, normalized the same way as during scraping
             draft.tags = [t.strip().lower() for t in updates_map[item['id']].split(',') if t.strip()]
 
-        success, _, saved_meta = process_and_save_recipe(draft)
+        success, saved_slug, saved_meta = process_and_save_recipe(draft)
         if success:
+            saved_slugs.append(saved_slug)
             update_taxonomy_counters(new_tags=saved_meta['tags'])
 
     pop_batch(payload.batch_id)
     trigger_hugo_rebuild()
-    time.sleep(2.0)
+    _wait_for_hugo([f"{HUGO_INTERNAL_URL}/recipes/{slug}/" for slug in saved_slugs])
+    return {"success": True}
+
+
+@router.post("/bulk-cancel")
+def cancel_batch(batch_id: str = Form(...)):
+    """Drops a staged batch (fire-and-forget from the review page)."""
+    pop_batch(batch_id)
     return {"success": True}
 
 
@@ -251,7 +269,9 @@ def delete_recipe(slug: str = Form(...)):
             if old_data:
                 update_taxonomy_counters(old_tags=old_data['raw_tags_list'])
             trigger_hugo_rebuild()
-            time.sleep(1.5)
+            # Wait until the removed page is gone from the static build so the
+            # redirect doesn't land on a stale listing of deleted recipes.
+            _wait_for_hugo([f"{HUGO_INTERNAL_URL}/recipes/{slug}/"], expect_status=404)
             return RedirectResponse(url="/", status_code=303)
         return HTMLResponse("Recipe not found", status_code=404)
     except Exception as e:

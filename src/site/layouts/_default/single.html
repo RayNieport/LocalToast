@@ -181,7 +181,7 @@
                 var btnClass = btn ? btn.className : 'btn-action';
                 var iconHtml = (btn && btn.querySelector('svg')) ? btn.querySelector('svg').outerHTML : '';
 
-                var newHtml = `<a href="${targetUrl}" class="${btnClass}">${iconHtml} Edit (Demo)</a>`;
+                var newHtml = '<a href="' + targetUrl + '" class="' + btnClass + '">' + iconHtml + ' Edit (Demo)</a>';
                 form.outerHTML = newHtml;
             }
         }
