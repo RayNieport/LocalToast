@@ -31,6 +31,9 @@ PENDING_BATCHES = {}
 # Guards TAXONOMY_CACHE: it is mutated from the event loop (async /save) and
 # from threadpool workers (sync /bulk-commit, /delete routes).
 _CACHE_LOCK = threading.Lock()
+# Guards PENDING_BATCHES for the same reason (/bulk inserts, /bulk-commit pops,
+# expired-batch cleanup sweeps).
+_BATCHES_LOCK = threading.Lock()
 
 
 def trigger_hugo_rebuild():
@@ -88,25 +91,29 @@ def get_cached_tags():
 
 def store_batch(batch_id, items):
     """Registers a staged bulk-import batch."""
-    PENDING_BATCHES[batch_id] = {"timestamp": time.time(), "items": items}
+    with _BATCHES_LOCK:
+        PENDING_BATCHES[batch_id] = {"timestamp": time.time(), "items": items}
 
 
 def get_batch(batch_id):
     """Returns a staged batch, or None if it does not exist."""
-    return PENDING_BATCHES.get(batch_id)
+    with _BATCHES_LOCK:
+        return PENDING_BATCHES.get(batch_id)
 
 
 def pop_batch(batch_id):
     """Removes and returns a staged batch (None if missing)."""
-    return PENDING_BATCHES.pop(batch_id, None)
+    with _BATCHES_LOCK:
+        return PENDING_BATCHES.pop(batch_id, None)
 
 
 def cleanup_expired_batches():
     """Drops staged batches older than BATCH_TIMEOUT."""
     now = time.time()
-    expired_ids = [bid for bid, data in PENDING_BATCHES.items() if now - data['timestamp'] > BATCH_TIMEOUT]
-    for bid in expired_ids:
-        del PENDING_BATCHES[bid]
+    with _BATCHES_LOCK:
+        expired_ids = [bid for bid, data in PENDING_BATCHES.items() if now - data['timestamp'] > BATCH_TIMEOUT]
+        for bid in expired_ids:
+            del PENDING_BATCHES[bid]
 
 
 def process_and_save_recipe(draft, original_slug=None):

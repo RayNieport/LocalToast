@@ -45,16 +45,18 @@ If you are working on the ingestion logic and need to pull the latest scrapers w
 2.  Restart the container.
 
 ### Tests
-The SSRF guard (`src/netguard.py`) has offline smoke tests that need nothing beyond
-`requests` and `pytest`:
+The SSRF guard (`src/netguard.py`), slug validation, and the image-download
+plumbing have offline smoke tests that need nothing beyond `requests` and
+`pytest` (Pillow is optional — `tests/test_images.py` skips itself without it):
 
 ```bash
-python -m venv .venv && .venv/bin/pip install requests pytest
+python -m venv .venv && .venv/bin/pip install requests pytest pillow
 .venv/bin/python -m pytest tests/ -q
 ```
 
-They use IP literals and the pinned-IP synthesis path, so they pass with no network
-access and are safe to run anywhere.
+They use IP literals, stubbed sessions, and the pinned-IP synthesis path, so they
+pass with no network access and are safe to run anywhere. The `Tests` workflow
+(`.github/workflows/test.yml`) runs them on every push and pull request.
 
 ## 🔐 Dependency & Image Patching
 

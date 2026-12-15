@@ -21,7 +21,10 @@ the ingester can still reach its own Nginx and uvicorn can bind its socket.
 Known limitations: pins cover a single resolved address per host (if that
 address is dead the fetch fails instead of trying a sibling); the wrapper is
 process-wide, so any future code that legitimately needs internal addresses
-must be added to the allowlist via ``allow_internal_host``.
+must be added to the allowlist via ``allow_internal_host``. Note that
+``resolve_public`` validates only the address it pins, while
+``utils.is_safe_url`` is stricter and rejects a host if *any* resolved
+address is non-public.
 """
 import ipaddress
 import socket
@@ -39,8 +42,12 @@ class BlockedURLError(Exception):
     """A URL was rejected by the SSRF guard."""
 
 
-class BlockedAddressError(BlockedURLError):
-    """DNS resolved to a non-public address (raised at connect time)."""
+class BlockedAddressError(BlockedURLError, socket.gaierror):
+    """DNS resolved to a non-public address (raised at connect time).
+
+    Also subclasses ``socket.gaierror`` so third-party DNS-failure handlers
+    that catch gaierror specifically still treat it as a resolution failure.
+    """
 
 
 _tl = threading.local()
@@ -101,7 +108,7 @@ def pinned_for_url(url):
         yield
 
 
-def _pinned_results(host, port, family, socktype, proto, pinned_ip):
+def _pinned_results(host, port, family, socktype, proto, pinned_ip, flags=0, **kwargs):
     """Builds getaddrinfo-style results containing only the pinned address."""
     ip = ipaddress.ip_address(pinned_ip)
     af = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
@@ -110,7 +117,7 @@ def _pinned_results(host, port, family, socktype, proto, pinned_ip):
     socktype = socktype or socket.SOCK_STREAM
     # Prefer realistic results from the real resolver when it still agrees.
     try:
-        infos = _real_getaddrinfo(host, port, family, socktype, proto, 0)
+        infos = _real_getaddrinfo(host, port, family, socktype, proto, flags, **kwargs)
         matched = [i for i in infos if i[4][0] == pinned_ip]
         if matched:
             return matched
@@ -124,7 +131,7 @@ def _pinned_results(host, port, family, socktype, proto, pinned_ip):
 def _guarded_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0, **kwargs):
     pins = getattr(_tl, "pins", None)
     if host and pins and host.lower() in pins:
-        return _pinned_results(host, port, family, type, proto, pins[host.lower()])
+        return _pinned_results(host, port, family, type, proto, pins[host.lower()], flags, **kwargs)
 
     infos = _real_getaddrinfo(host, port, family, type, proto, flags, **kwargs)
 
@@ -178,6 +185,8 @@ def resolve_public(url):
     except ValueError:
         try:
             infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM, 0, 0)  # wrapper-enforced
+        except BlockedAddressError:
+            raise  # keep the specific blocked-address error (it is a gaierror subclass)
         except socket.gaierror as exc:
             raise BlockedURLError(f"Could not resolve {host}") from exc
         if not infos:
@@ -195,7 +204,10 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5):
     target raises BlockedURLError instead of being followed. One session is
     reused across all hops so cookies set mid-chain are still sent (like a
     browser); pooled connections are only ever reused for hosts already
-    validated within this call, so pinning stays intact.
+    validated within this call, so pinning stays intact. The ``Referer``
+    header is refreshed to the redirecting document on each hop, matching
+    browser behavior; a caller-supplied referer applies only to the first
+    request.
     """
     hdrs = dict(headers or {})
     if referer:
@@ -211,7 +223,9 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5):
                 location = response.headers.get("Location")
                 if not location:
                     return response
-                current = urljoin(current, location)
+                previous, current = current, urljoin(current, location)
+                # Browsers send the redirecting document as the Referer on the next hop.
+                hdrs["Referer"] = previous
                 continue
             return response
         raise BlockedURLError(f"Too many redirects: {url}")

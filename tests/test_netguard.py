@@ -21,8 +21,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import netguard  # noqa: E402  (must come after the sys.path shim)
-from netguard import BlockedURLError, pinned_host, resolve_public  # noqa: E402
-from utils import is_blocked_ip, is_safe_url  # noqa: E402
+from netguard import BlockedAddressError, BlockedURLError, pinned_host, resolve_public  # noqa: E402
+from utils import is_blocked_ip, is_safe_url, is_valid_slug  # noqa: E402
 
 
 # --- is_safe_url (UX-level check at route boundaries) ---
@@ -116,3 +116,130 @@ def test_pins_do_not_leak_after_context():
     with pinned_host("example.com", "1.2.3.4"):
         pass
     assert "example.com" not in netguard._pins()
+
+
+# --- safe_get redirect handling (stubbed session; no network) ---
+
+
+class _FakeResponse:
+    """Minimal stand-in for requests.Response (status + headers only)."""
+
+    def __init__(self, status, location=None):
+        self.status_code = status
+        self.headers = {"Location": location} if location else {}
+
+
+def _stub_redirect_session(monkeypatch, respond):
+    """Installs a fake requests.Session that replays canned responses and records each request."""
+    calls = []
+
+    class FakeSession:
+        def get(self, url, timeout=None, headers=None, allow_redirects=True):
+            calls.append((url, dict(headers or {})))
+            return respond(url)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(netguard.requests, "Session", FakeSession)
+    return calls
+
+
+@pytest.mark.parametrize("initial_referer", [None, "http://origin.example/page"])
+def test_safe_get_refreshes_referer_per_hop(monkeypatch, initial_referer):
+    def respond(url):
+        if url.endswith("/a"):
+            return _FakeResponse(302, "/b")  # relative Location, like real servers send
+        return _FakeResponse(200)
+
+    calls = _stub_redirect_session(monkeypatch, respond)
+    monkeypatch.setattr(netguard, "resolve_public", lambda url: ("example.com", 80, "1.2.3.4"))
+
+    headers = {"Referer": initial_referer} if initial_referer else None
+    response = netguard.safe_get("http://example.com/a", headers=headers)
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    # First hop carries the caller-supplied referer (or none at all)...
+    if initial_referer:
+        assert calls[0][1]["Referer"] == initial_referer
+    else:
+        assert "Referer" not in calls[0][1]
+    # ...every later hop carries the URL that redirected us, like a browser.
+    assert calls[1][0] == "http://example.com/b"
+    assert calls[1][1]["Referer"] == "http://example.com/a"
+
+
+def test_safe_get_blocks_redirect_to_internal_target(monkeypatch):
+    calls = _stub_redirect_session(
+        monkeypatch,
+        lambda url: _FakeResponse(302, "http://169.254.169.254/latest/meta-data/"),
+    )
+
+    def fake_resolve(url):
+        if url.startswith("http://example.com"):
+            return ("example.com", 80, "1.2.3.4")
+        raise BlockedURLError(f"blocked: {url}")
+
+    monkeypatch.setattr(netguard, "resolve_public", fake_resolve)
+
+    with pytest.raises(BlockedURLError):
+        netguard.safe_get("http://example.com/a")
+    assert len(calls) == 1  # the internal hop is never fetched
+
+
+def test_safe_get_gives_up_after_max_redirects(monkeypatch):
+    calls = _stub_redirect_session(monkeypatch, lambda url: _FakeResponse(302, "/loop"))
+    monkeypatch.setattr(netguard, "resolve_public", lambda url: ("example.com", 80, "1.2.3.4"))
+
+    with pytest.raises(BlockedURLError, match="Too many redirects"):
+        netguard.safe_get("http://example.com/loop", max_redirects=3)
+    assert len(calls) == 4  # initial request + 3 redirect hops
+
+
+# --- resolver wrapper details ---
+
+
+def test_pinned_results_forward_flags_and_kwargs(monkeypatch):
+    seen = {}
+
+    def fake_resolver(host, port, family, socktype, proto, flags=0, **kwargs):
+        seen["flags"] = flags
+        seen["kwargs"] = kwargs
+        return []  # force the synthesized path
+
+    monkeypatch.setattr(netguard, "_real_getaddrinfo", fake_resolver)
+
+    with pinned_host("example.com", "1.2.3.4"):
+        netguard._guarded_getaddrinfo("example.com", 80, flags=socket.AI_CANONNAME, foo="bar")
+
+    assert seen["flags"] == socket.AI_CANONNAME
+    assert seen["kwargs"] == {"foo": "bar"}
+
+
+def test_resolve_public_blocked_address_stays_specific(monkeypatch):
+    # A hostname whose (stubbed) resolution is non-public must raise the
+    # specific BlockedAddressError, which is also a socket.gaierror so
+    # library DNS-failure handlers still recognize it.
+    def fake_resolver(host, port, family=0, type=0, proto=0, flags=0, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port or 0))]
+
+    monkeypatch.setattr(netguard, "_real_getaddrinfo", fake_resolver)
+
+    with pytest.raises(BlockedAddressError) as excinfo:
+        resolve_public("http://internal.example.com/")
+
+    assert isinstance(excinfo.value, socket.gaierror)
+    assert isinstance(excinfo.value, BlockedURLError)
+
+
+# --- slug validation ---
+
+
+def test_is_valid_slug_rejects_traversal():
+    assert is_valid_slug("welcome-to-localtoast")
+    assert not is_valid_slug("")
+    assert not is_valid_slug(None)
+    assert not is_valid_slug(".")
+    assert not is_valid_slug("..")
+    assert not is_valid_slug("a/b")

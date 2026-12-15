@@ -26,7 +26,7 @@ from storage import (
     trigger_hugo_rebuild,
     update_taxonomy_counters,
 )
-from utils import generate_slug, is_safe_url
+from utils import generate_slug, is_safe_url, is_valid_slug
 
 router = APIRouter()
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
@@ -118,14 +118,20 @@ async def save_recipe(
     # Validation
     if not ingredients.strip() or not instructions.strip():
         return JSONResponse(status_code=400, content={"success": False, "message": "Missing content."})
+    if original_slug and not is_valid_slug(original_slug):
+        return JSONResponse(status_code=400, content={"success": False, "message": "Invalid slug."})
 
     # Data Construction
+    # is_safe_url performs blocking DNS resolution, so run it in the threadpool
+    # to keep the event loop responsive.
+    image_url_ok = bool(image_url) and await run_in_threadpool(is_safe_url, image_url)
+    source_url_ok = bool(source_url) and await run_in_threadpool(is_safe_url, source_url)
     draft = RecipeDraft(
         title=title,
-        image_url=image_url if is_safe_url(image_url) else None,
+        image_url=image_url if image_url_ok else None,
         image_bytes=await file.read() if file and file.filename else None,
         existing_image=existing_image,
-        source_url=source_url if is_safe_url(source_url) else None,
+        source_url=source_url if source_url_ok else None,
         tags=[html.escape(t.strip()) for t in tags.split(',') if t.strip()],
         ingredients=[html.escape(l.strip()) for l in ingredients.split('\n') if l.strip()],
         instructions=html.escape(instructions)
@@ -235,7 +241,7 @@ def test_image_availability(url: str = Form(...), source_url: str = Form(None)):
 
 @router.post("/delete")
 def delete_recipe(slug: str = Form(...)):
-    if not slug or "/" in slug:
+    if not is_valid_slug(slug):
         return HTMLResponse("Invalid slug", status_code=400)
     try:
         path = os.path.join(CONTENT_DIR, slug)

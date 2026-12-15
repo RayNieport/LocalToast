@@ -43,12 +43,17 @@ def _curl_get(url, headers, max_redirects=5):
     current = url
     for _ in range(max_redirects + 1):
         host, port, ip = resolve_public(current)
+        # curl parses --resolve entries as host:port:address; IPv6 literals
+        # (urlparse strips the URL's brackets) must be re-bracketed or curl
+        # rejects the entry with "(49) Could not parse CURLOPT_RESOLVE entry".
+        resolve_host = f"[{host}]" if ":" in host else host
+        resolve_addr = f"[{ip}]" if ":" in ip else ip
         with tempfile.NamedTemporaryFile(prefix="lt-curl-") as tmp:
             cmd = [
                 "curl", "-sS", "-A", headers.get("User-Agent", ""),
                 *extra_headers,
                 "--max-time", "15",
-                "--resolve", f"{host}:{port}:{ip}",
+                "--resolve", f"{resolve_host}:{port}:{resolve_addr}",
                 "-o", tmp.name,
                 "-w", "%{http_code} %{redirect_url}",
                 current,

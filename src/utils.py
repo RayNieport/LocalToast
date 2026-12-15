@@ -12,6 +12,16 @@ def generate_slug(title):
     return re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
 
 
+def is_valid_slug(slug):
+    """True if ``slug`` is safe as a single path component.
+
+    Rejects empties, path separators, and ``.``/``..`` so user-supplied slugs
+    cannot escape the recipes directory when joined onto CONTENT_DIR
+    (``os.path.join`` also keeps an absolute second component as-is).
+    """
+    return bool(slug) and "/" not in slug and slug not in (".", "..")
+
+
 # Hostnames that must never be treated as safe, even before resolution.
 BLOCKED_HOSTNAMES = {'localhost', '127.0.0.1', '::1', '0.0.0.0'}
 
