@@ -10,8 +10,10 @@ Run from the repository root:
     python -m pytest tests/ -q
 """
 import ipaddress
+import requests
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -195,6 +197,41 @@ def test_safe_get_gives_up_after_max_redirects(monkeypatch):
     with pytest.raises(BlockedURLError, match="Too many redirects"):
         netguard.safe_get("http://example.com/loop", max_redirects=3)
     assert len(calls) == 4  # initial request + 3 redirect hops
+
+
+def test_safe_get_deadline_already_expired(monkeypatch):
+    calls = _stub_redirect_session(monkeypatch, lambda url: _FakeResponse(200))
+    monkeypatch.setattr(netguard, "resolve_public", lambda url: ("example.com", 80, "1.2.3.4"))
+
+    with pytest.raises(requests.exceptions.Timeout):
+        netguard.safe_get("http://example.com/a", deadline=time.monotonic() - 1)
+    # Budget already spent: aborted before the first hop, no DNS or requests.
+    assert calls == []
+
+
+def test_safe_get_deadline_shrinks_hop_timeout(monkeypatch):
+    seen = []
+
+    class FakeSession:
+        def get(self, url, timeout=None, headers=None, allow_redirects=True):
+            seen.append(timeout)
+            return _FakeResponse(200)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(netguard.requests, "Session", FakeSession)
+    monkeypatch.setattr(netguard, "resolve_public", lambda url: ("example.com", 80, "1.2.3.4"))
+
+    response = netguard.safe_get(
+        "http://example.com/a", timeout=(5, 10), deadline=time.monotonic() + 2
+    )
+    assert response.status_code == 200
+    assert len(seen) == 1
+    connect, read = seen[0]
+    # Both clamped to the ~2s remaining budget, well under the 5s/10s originals.
+    assert 0 < connect <= 2.0 and connect < 5
+    assert 0 < read <= 2.0 and read < 10
 
 
 # --- resolver wrapper details ---

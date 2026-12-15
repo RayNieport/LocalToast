@@ -37,3 +37,8 @@ FAKE_BROWSER_HEADERS = {
 # Prevent decompression bombs (applied to Pillow on import in images.py)
 IMAGE_MAX_PIXELS = 90_000_000
 BATCH_TIMEOUT = 3600
+# Total seconds allowed for one image fetch (requests path + curl fallback
+# combined). Kept below nginx's default 60s proxy_read_timeout so browsers
+# get a real error instead of a 504, and /save can still finish its Hugo
+# wait inside the proxy window.
+IMAGE_FETCH_BUDGET = float(os.environ.get("IMAGE_FETCH_BUDGET", "40"))

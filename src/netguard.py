@@ -29,6 +29,7 @@ address is non-public.
 import ipaddress
 import socket
 import threading
+import time
 from contextlib import contextmanager
 from urllib.parse import urljoin, urlparse
 
@@ -197,7 +198,7 @@ def resolve_public(url):
     return host, port, str(ip)
 
 
-def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5):
+def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5, deadline=None):
     """GETs a URL with validation, IP pinning, and per-hop redirect checks.
 
     Every hop is re-validated and re-pinned; a redirect to a non-public
@@ -208,6 +209,12 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5):
     header is refreshed to the redirecting document on each hop, matching
     browser behavior; a caller-supplied referer applies only to the first
     request.
+
+    ``deadline`` is an optional ``time.monotonic()`` timestamp bounding the
+    whole redirect chain. When set, each hop's timeout is shrunk to the
+    remaining budget (tuples element-wise) and the chain aborts with
+    ``requests.exceptions.Timeout`` once the budget is spent. ``None``
+    (default) keeps the plain per-hop-timeout behavior.
     """
     hdrs = dict(headers or {})
     if referer:
@@ -216,9 +223,18 @@ def safe_get(url, timeout=10, headers=None, referer=None, max_redirects=5):
     session = requests.Session()
     try:
         for _ in range(max_redirects + 1):
+            hop_timeout = timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise requests.exceptions.Timeout(f"Deadline exceeded for {url}")
+                if isinstance(timeout, tuple):
+                    hop_timeout = (min(timeout[0], remaining), min(timeout[1], remaining))
+                else:
+                    hop_timeout = min(timeout, remaining)
             host, _port, ip = resolve_public(current)
             with pinned_host(host, ip):
-                response = session.get(current, timeout=timeout, headers=hdrs, allow_redirects=False)
+                response = session.get(current, timeout=hop_timeout, headers=hdrs, allow_redirects=False)
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("Location")
                 if not location:

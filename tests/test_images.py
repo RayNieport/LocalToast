@@ -10,6 +10,7 @@ Run from the repository root:
     python -m pytest tests/ -q
 """
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -58,3 +59,20 @@ def test_curl_resolve_entry_plain_hostname_unchanged(monkeypatch):
     images._curl_get("http://example.com/img.png", {})
     entry = captured["cmd"][captured["cmd"].index("--resolve") + 1]
     assert entry == "example.com:80:93.184.216.0"
+
+
+def test_curl_max_time_respects_deadline(monkeypatch):
+    captured = _capture_curl(monkeypatch)
+    monkeypatch.setattr(images, "resolve_public", lambda url: ("example.com", 80, "93.184.216.0"))
+    images._curl_get("http://example.com/img.png", {}, deadline=time.monotonic() + 3)
+    cmd = captured["cmd"]
+    # --max-time is clamped to the remaining budget (ceil(~3)), not the 15s default.
+    assert cmd[cmd.index("--max-time") + 1] == "3"
+
+
+def test_curl_gives_up_when_budget_exhausted(monkeypatch):
+    captured = _capture_curl(monkeypatch)
+    result = images._curl_get("http://example.com/img.png", {}, deadline=time.monotonic() - 1)
+    assert result is None
+    # Deadline checked before resolve/subprocess: no DNS, no spawn.
+    assert "cmd" not in captured

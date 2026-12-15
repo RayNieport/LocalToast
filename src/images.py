@@ -3,15 +3,17 @@
 Future OCR image prep (deskew, contrast) belongs here as well; the OCR engine
 itself should live in its own module.
 """
+import math
 import os
 import subprocess
 import tempfile
+import time
 from io import BytesIO
 from urllib.parse import urljoin
 
 from PIL import Image, ImageOps
 
-from config import FAKE_BROWSER_HEADERS, IMAGE_MAX_PIXELS
+from config import FAKE_BROWSER_HEADERS, IMAGE_FETCH_BUDGET, IMAGE_MAX_PIXELS
 from netguard import resolve_public, safe_get
 
 # Prevent decompression bombs
@@ -24,11 +26,14 @@ COVER_SIZES = [
 ]
 
 
-def _curl_get(url, headers, max_redirects=5):
+def _curl_get(url, headers, max_redirects=5, deadline=None):
     """Downloads via system curl with --resolve pinning.
 
     Redirects are followed manually (no -L) so every hop goes through
     resolve_public again; `curl -L` would bypass the SSRF guard.
+    ``--max-time`` is an absolute total-time cap per hop; when ``deadline``
+    (a ``time.monotonic()`` timestamp) is set, it is clamped to the
+    remaining budget and hops stop once the budget is spent.
     Returns the response body bytes, or None on failure.
     """
     # Forward every header except User-Agent (curl has a dedicated flag for
@@ -42,6 +47,12 @@ def _curl_get(url, headers, max_redirects=5):
 
     current = url
     for _ in range(max_redirects + 1):
+        max_time = "15"
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None  # shared budget exhausted
+            max_time = str(max(1, min(15, math.ceil(remaining))))
         host, port, ip = resolve_public(current)
         # curl parses --resolve entries as host:port:address; IPv6 literals
         # (urlparse strips the URL's brackets) must be re-bracketed or curl
@@ -52,7 +63,7 @@ def _curl_get(url, headers, max_redirects=5):
             cmd = [
                 "curl", "-sS", "-A", headers.get("User-Agent", ""),
                 *extra_headers,
-                "--max-time", "15",
+                "--max-time", max_time,
                 "--resolve", f"{resolve_host}:{port}:{resolve_addr}",
                 "-o", tmp.name,
                 "-w", "%{http_code} %{redirect_url}",
@@ -74,7 +85,11 @@ def download_image_with_fallback(image_url, source_url=None):
     """Attempts download via requests (netguard.safe_get), falls back to curl.
 
     Both paths validate and pin per redirect hop; see netguard for the
-    SSRF guard details.
+    SSRF guard details. A single monotonic deadline
+    (config.IMAGE_FETCH_BUDGET) bounds the whole fetch — both methods share
+    it — so worst-case latency stays well under nginx's default 60s
+    proxy_read_timeout: slow-but-legit origins get the full budget, while
+    blackholed or drip-feeding hosts fail fast instead of burning minutes.
     """
     if not image_url or not image_url.strip():
         return None
@@ -82,10 +97,14 @@ def download_image_with_fallback(image_url, source_url=None):
     headers = dict(FAKE_BROWSER_HEADERS)
     if source_url:
         headers["Referer"] = source_url
+    deadline = time.monotonic() + IMAGE_FETCH_BUDGET
 
-    # Method 1: Python Requests via safe_get (validated, pinned, redirect-checked)
+    # Method 1: Python Requests via safe_get (validated, pinned, redirect-checked).
+    # (connect, read) timeouts: 5s fails blackholed hosts fast, 10s between
+    # bytes is generous for slow or cold-cache origins; safe_get shrinks both
+    # to the remaining budget on every hop.
     try:
-        response = safe_get(image_url, timeout=10, headers=headers)
+        response = safe_get(image_url, timeout=(5, 10), headers=headers, deadline=deadline)
         if response.status_code == 200:
             return Image.open(BytesIO(response.content)).convert('RGB')
     except Exception:
@@ -93,7 +112,7 @@ def download_image_with_fallback(image_url, source_url=None):
 
     # Method 2: System Curl (often handles TLS/Headers better), pinned via --resolve
     try:
-        data = _curl_get(image_url, headers)
+        data = _curl_get(image_url, headers, deadline=deadline)
         if data:
             return Image.open(BytesIO(data)).convert('RGB')
     except Exception as e:
