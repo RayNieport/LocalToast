@@ -52,11 +52,14 @@ def check_title_availability(title: str = Form(...), original_slug: str = Form(N
 def edit_recipe(request: Request, slug: str = Form(None)):
     context = {"request": request, "known_tags": get_cached_tags(), "error": None}
     if slug:
-        data = load_existing_recipe(slug)
-        if data:
-            context.update(data)
-        else:
+        if not is_valid_slug(slug):
             context["error"] = f"Could not load recipe: {slug}"
+        else:
+            data = load_existing_recipe(slug)
+            if data:
+                context.update(data)
+            else:
+                context["error"] = f"Could not load recipe: {slug}"
     return templates.TemplateResponse(request=request, name="editor.html", context=context)
 
 
